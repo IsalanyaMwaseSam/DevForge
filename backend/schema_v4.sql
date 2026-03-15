@@ -1,0 +1,10 @@
+CREATE TABLE Files (
+    FileId INT PRIMARY KEY IDENTITY(1,1),
+    ProjectId INT FOREIGN KEY REFERENCES Projects(ProjectId),
+    TaskId INT FOREIGN KEY REFERENCES Tasks(TaskId),
+    FileName NVARCHAR(255) NOT NULL,
+    FilePath NVARCHAR(MAX) NOT NULL,
+    FileType NVARCHAR(50),
+    UploadedBy INT FOREIGN KEY REFERENCES Users(UserId),
+    UploadedAt DATETIME DEFAULT GETDATE()
+);
