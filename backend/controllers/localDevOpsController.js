@@ -4,8 +4,8 @@ const path = require('path');
 const os = require('os');
 const simpleGit = require('simple-git');
 
-// Helper to get local path for a project
-const getLocalRepoPath = async (projectId, userId) => {
+// Helper to get local path and settings for a project
+const getLocalPathAndSettings = async (projectId, userId) => {
   const pool = await poolPromise;
   
   // Verify access
@@ -19,13 +19,43 @@ const getLocalRepoPath = async (projectId, userId) => {
   // Fetch settings
   const settings = await pool.request()
     .input('projectId', sql.Int, projectId)
-    .query('SELECT LocalRepoPath FROM ProjectSettings WHERE ProjectId = @projectId');
+    .query('SELECT * FROM ProjectSettings WHERE ProjectId = @projectId');
 
   if (settings.recordset.length === 0 || !settings.recordset[0].LocalRepoPath) {
     throw new Error('Local Repository Path not configured in Project Settings.');
   }
 
-  return settings.recordset[0].LocalRepoPath;
+  return { 
+    path: settings.recordset[0].LocalRepoPath,
+    settings: settings.recordset[0]
+  };
+};
+
+const getLocalRepoPath = async (projectId, userId) => {
+  const data = await getLocalPathAndSettings(projectId, userId);
+  return data.path;
+};
+
+const ensureGitignore = async (repoPath) => {
+  const gitignorePath = path.join(repoPath, '.gitignore');
+  try {
+    await fs.access(gitignorePath);
+  } catch (e) {
+    const defaultIgnore = `node_modules/
+.env
+dist/
+build/
+.next/
+out/
+.vercel/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+`;
+    await fs.writeFile(gitignorePath, defaultIgnore, 'utf-8');
+  }
 };
 
 // --- FILE SYSTEM ENDPOINTS ---
@@ -185,22 +215,31 @@ const initializeGitRepo = async (req, res) => {
     const { projectId } = req.params;
     const { repoUrl } = req.body;
     try {
-        const basePath = await getLocalRepoPath(projectId, req.user.id);
+        const { path: basePath, settings } = await getLocalPathAndSettings(projectId, req.user.id);
         const git = simpleGit(basePath);
         
         await git.init();
+        await ensureGitignore(basePath);
         
         if (repoUrl) {
+            let authenticatedUrl = repoUrl;
+            // Inject token for authentication
+            if (repoUrl.includes('github.com') && settings.GithubToken) {
+              authenticatedUrl = repoUrl.replace('https://', `https://${settings.GithubToken}@`);
+            } else if (repoUrl.includes('gitlab.com') && settings.GitlabToken) {
+              authenticatedUrl = repoUrl.replace('https://', `https://oauth2:${settings.GitlabToken}@`);
+            }
+
             // Check if origin already exists
             const remotes = await git.getRemotes(true);
             const hasOrigin = remotes.some(r => r.name === 'origin');
             
             if (!hasOrigin) {
-                await git.addRemote('origin', repoUrl);
+                await git.addRemote('origin', authenticatedUrl);
             } else {
                 // Update existing origin just in case
                 await git.removeRemote('origin');
-                await git.addRemote('origin', repoUrl);
+                await git.addRemote('origin', authenticatedUrl);
             }
         }
         res.json({ message: 'Git repository initialized successfully' });
@@ -238,15 +277,42 @@ const executeGitCommit = async (req, res) => {
 const executeGitPush = async (req, res) => {
     const { projectId } = req.params;
     try {
-        const basePath = await getLocalRepoPath(projectId, req.user.id);
+        const { path: basePath, settings } = await getLocalPathAndSettings(projectId, req.user.id);
         const git = simpleGit(basePath);
         
+        // Ensure .gitignore exists before any push/add cycle if user manually added git
+        await ensureGitignore(basePath);
+
         const status = await git.status();
         const branch = status.current;
 
-        await git.push('origin', branch);
+        // Verify remote URL has token or inject it if missing
+        const remotes = await git.getRemotes(true);
+        const origin = remotes.find(r => r.name === 'origin');
+        
+        if (origin) {
+            let url = origin.refs.push;
+            let authenticatedUrl = url;
+
+            if (url.includes('github.com') && settings.GithubToken && !url.includes(settings.GithubToken)) {
+                authenticatedUrl = url.replace('https://', `https://${settings.GithubToken}@`);
+            } else if (url.includes('gitlab.com') && settings.GitlabToken && !url.includes(settings.GitlabToken)) {
+                authenticatedUrl = url.replace('https://', `https://oauth2:${settings.GitlabToken}@`);
+            }
+
+            if (authenticatedUrl !== url) {
+                await git.removeRemote('origin');
+                await git.addRemote('origin', authenticatedUrl);
+            }
+        }
+
+        // Increase buffer for larger pushes (e.g. initial push)
+        await git.addConfig('http.postBuffer', '524288000');
+
+        await git.push('origin', branch, { '--set-upstream': null });
         res.json({ message: `Successfully pushed to origin/${branch}` });
     } catch (err) {
+        console.error('executeGitPush Error:', err);
         res.status(500).json({ message: err.message });
     }
 };
