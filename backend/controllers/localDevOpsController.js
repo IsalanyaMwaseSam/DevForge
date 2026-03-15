@@ -223,11 +223,11 @@ const initializeGitRepo = async (req, res) => {
         
         if (repoUrl) {
             let authenticatedUrl = repoUrl;
-            // Inject token for authentication
+            // Inject token for authentication - handle existing tokens or user segments
             if (repoUrl.includes('github.com') && settings.GithubToken) {
-              authenticatedUrl = repoUrl.replace('https://', `https://${settings.GithubToken}@`);
+              authenticatedUrl = repoUrl.replace(/^https:\/\/([^@]+@)?/, `https://${settings.GithubToken}@`);
             } else if (repoUrl.includes('gitlab.com') && settings.GitlabToken) {
-              authenticatedUrl = repoUrl.replace('https://', `https://oauth2:${settings.GitlabToken}@`);
+              authenticatedUrl = repoUrl.replace(/^https:\/\/([^@]+@)?/, `https://oauth2:${settings.GitlabToken}@`);
             }
 
             // Check if origin already exists
@@ -294,10 +294,10 @@ const executeGitPush = async (req, res) => {
             let url = origin.refs.push;
             let authenticatedUrl = url;
 
-            if (url.includes('github.com') && settings.GithubToken && !url.includes(settings.GithubToken)) {
-                authenticatedUrl = url.replace('https://', `https://${settings.GithubToken}@`);
-            } else if (url.includes('gitlab.com') && settings.GitlabToken && !url.includes(settings.GitlabToken)) {
-                authenticatedUrl = url.replace('https://', `https://oauth2:${settings.GitlabToken}@`);
+            if (url.includes('github.com') && settings.GithubToken) {
+                authenticatedUrl = url.replace(/^https:\/\/([^@]+@)?/, `https://${settings.GithubToken}@`);
+            } else if (url.includes('gitlab.com') && settings.GitlabToken) {
+                authenticatedUrl = url.replace(/^https:\/\/([^@]+@)?/, `https://oauth2:${settings.GitlabToken}@`);
             }
 
             if (authenticatedUrl !== url) {
